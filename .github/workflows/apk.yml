@@ -1,0 +1,101 @@
+name: APK
+on:
+  push:
+    paths: ['.github/workflows/apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$(ls $ANDROID_HOME/platforms/*/android.jar | sort -V | tail -1)
+          mkdir -p b/assets b/res/drawable-nodpi b/res/mipmap-anydpi-v26 b/classes b/dex
+          cp index.html b/assets/
+          cp icon-maskable-512.png b/res/drawable-nodpi/cat.png
+
+          cat > b/res/mipmap-anydpi-v26/icon.xml <<'END'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@android:color/black"/>
+            <foreground><inset android:drawable="@drawable/cat" android:inset="11dp"/></foreground>
+          </adaptive-icon>
+          END
+
+          cat > b/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.higyvgvg.vaorih">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="В. А_ОРИХ" android:icon="@mipmap/icon" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".Main" android:exported="true" android:screenOrientation="portrait"
+                  android:windowSoftInputMode="adjustResize"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+
+          cat > b/Main.java <<'END'
+          package io.github.higyvgvg.vaorih;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+
+          public class Main extends Activity {
+            private WebView web;
+
+            @Override
+            protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              web = new WebView(this);
+              WebSettings s = web.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              web.setWebChromeClient(new WebChromeClient());
+              web.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  if (!"app.local".equals(r.getUrl().getHost())) return null;
+                  try {
+                    return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
+                  } catch (java.io.IOException e) {
+                    return null;
+                  }
+                }
+              });
+              setContentView(web);
+              web.loadUrl("https://app.local/index.html");
+            }
+
+            @Override
+            public void onBackPressed() {
+              if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+            }
+          }
+          END
+
+          "$BT/aapt2" compile --dir b/res -o b/res.zip
+          "$BT/aapt2" link -o b/app.apk -I "$JAR" --manifest b/AndroidManifest.xml -A b/assets \
+            --min-sdk-version 26 --target-sdk-version 34 \
+            --version-code $GITHUB_RUN_NUMBER --version-name 1.$GITHUB_RUN_NUMBER b/res.zip
+          javac -encoding utf-8 -source 8 -target 8 -classpath "$JAR" -d b/classes b/Main.java
+          "$BT/d8" --min-api 26 --lib "$JAR" --output b/dex $(find b/classes -name '*.class')
+          (cd b/dex && zip -q ../app.apk classes.dex)
+          "$BT/zipalign" -f 4 b/app.apk b/aligned.apk
+          keytool -genkeypair -keystore b/key.jks -storepass android123 -keypass android123 \
+            -alias app -keyalg RSA -keysize 2048 -validity 10000 -dname CN=VAORIH
+          "$BT/apksigner" sign --ks b/key.jks --ks-pass pass:android123 --key-pass pass:android123 \
+            --out VA_ORIH.apk b/aligned.apk
+          "$BT/apksigner" verify VA_ORIH.apk
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "apk-$GITHUB_RUN_NUMBER" VA_ORIH.apk --title "APK $GITHUB_RUN_NUMBER" --notes "APK" --latest
